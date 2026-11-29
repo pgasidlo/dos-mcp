@@ -161,6 +161,10 @@ static dm_u8 cached_dos_minor;
 static dm_u8 cached_adapter;
 static volatile dm_u8 __far *indos_flag;
 static volatile dm_u8 __far *critical_error_flag;
+#ifdef RA_TSR
+/* Timer worker steps skipped because DOS was busy (saturating). */
+static volatile dm_u8 ratsr_indos_skips;
+#endif
 volatile dm_u8 transfer_kind;
 static dm_u16 transfer_id;
 static int transfer_handle = -1;
@@ -1212,7 +1216,7 @@ static dm_u16 build_diagnostics(dm_u8 *output)
     dm_put_u16(output + 34, (dm_u16)ratsr_last_protocol_result);
     dm_put_u16(output + 36, (dm_u16)ratsr_last_send_result);
     output[38] = ratsr_last_opcode;
-    output[39] = 0;
+    output[39] = ratsr_indos_skips;
     dm_put_u16(output + 40, ratsr_stack_capacity());
     dm_put_u16(output + 42, ratsr_stack_used());
     dm_put_u16(output + 44, ratsr_resident_paragraphs);
@@ -1700,6 +1704,18 @@ void ratsr_idle_worker(dm_u16 dos_idle)
     ratsr_last_worker_bios_tick = (dm_u16)read_bios_ticks();
     if (!dos_idle)
         ++ratsr_ticks;
+#ifdef RA_TSR
+    /* A timer tick can land while DOS is inside a call, e.g. a network
+     * redirector (EtherDFS) that is itself in the middle of a packet driver
+     * call. Packet drivers are not reentrant, so the timer path must not
+     * send or receive-process anything then; INT 28h (DOS idle) still runs
+     * the worker with dos_idle set. */
+    if (!dos_idle && *indos_flag) {
+        if (ratsr_indos_skips != 0xFF)
+            ++ratsr_indos_skips;
+        return;
+    }
+#endif
     if (session.active
         && (dm_u16)(ratsr_ticks - session.last_activity_tick)
             >= SESSION_IDLE_TICKS) {
